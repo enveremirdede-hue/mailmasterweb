@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <meta name="referrer" content="strict-origin-when-cross-origin">
-    <title>Mailmaster Web Browser & Auto-Proxy Engine</title>
+    <title>Mailmaster Web Browser & Vercel Proxy Engine</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
         :root {
@@ -35,7 +35,6 @@
             overflow: hidden;
         }
 
-        /* TAM EKRAN TARAYICI KONTEYNERİ */
         .browser-container {
             width: 100%;
             height: 100%;
@@ -324,8 +323,8 @@
             </div>
 
             <button class="proxy-status-pill" onclick="forceFullSiteProxyCurrentTab()" title="Site açılmazsa zorla Tam HTML Proxy motoruna geç">
-                <i class="fa-solid fa-bolt"></i>
-                <span>Oto-Proxy: Açık</span>
+                <i class="fa-solid fa-server"></i>
+                <span>Vercel Proxy</span>
             </button>
 
             <button class="adblock-btn" onclick="openSecurityModal()" title="VirusTotal API Ayarları">
@@ -394,7 +393,6 @@
         let activeTabId = null;
         const pageCache = new Map();
 
-        // Proxy içindeki sayfalardan tıklanan linkleri yakalayıp tarayıcı sekmesinde açan mesaj dinleyici
         window.addEventListener('message', (event) => {
             if (event.data && event.data.type === 'MM_NAVIGATE' && event.data.url) {
                 if (activeTabId) navigateTo(activeTabId, event.data.url);
@@ -422,10 +420,10 @@
         function saveDownloadsHistory(list) { localStorage.setItem('mailmaster_downloads', JSON.stringify(list)); }
 
         function getBookmarks() {
-            const saved = localStorage.getItem('mailmaster_bookmarks_v7');
+            const saved = localStorage.getItem('mailmaster_bookmarks_v8');
             return saved ? JSON.parse(saved) : defaultDials;
         }
-        function saveBookmarks(list) { localStorage.setItem('mailmaster_bookmarks_v7', JSON.stringify(list)); }
+        function saveBookmarks(list) { localStorage.setItem('mailmaster_bookmarks_v8', JSON.stringify(list)); }
 
         window.addEventListener('DOMContentLoaded', () => {
             document.getElementById('vtApiKeyInput').value = localStorage.getItem('vt_api_key') || '';
@@ -633,68 +631,41 @@
                 return;
             }
 
-            // 4. ÖNBELLEKTE TAM HTML VARSA ANINDA AÇ
+            // 4. GOOGLE ARAMA & DOĞRUDAN AÇILABİLEN SİTELER (BEKLEMESİZ ANINDA GÖSTERİM)
+            if (url.includes('google.com') || url.includes('wikipedia.org')) {
+                const directUrl = url.includes('google.com') && !url.includes('igu=1')
+                    ? (url.includes('?') ? url + '&igu=1' : url + '?igu=1')
+                    : url;
+                contentDiv.innerHTML = `
+                    <div class="iframe-frame-container">
+                        <iframe src="${directUrl}" allowfullscreen></iframe>
+                    </div>
+                `;
+                return;
+            }
+
+            // 5. ÖNBELLEKTE VARSA ANINDA AÇ
             if (pageCache.has(url)) {
                 contentDiv.innerHTML = `<div class="iframe-frame-container"><iframe srcdoc="${pageCache.get(url)}" sandbox="allow-scripts allow-forms allow-same-origin allow-popups"></iframe></div>`;
                 return;
             }
 
-            // 5. ÇERÇEVE ENGELİ BİLİNEN SİTELERİ DOĞRUDAN TAM HTML PROXY İLE YÜKLE
+            // 6. ÇERÇEVE ENGELİ OLAN SİTELERİ DOĞRUDAN VERCEL SERVERLESS PROXY İLE AÇ
             const knownBlocked = ['github.com', 'duckduckgo.com', 'x.com', 'twitter.com', 'reddit.com', 'stackoverflow.com', 'instagram.com', 'facebook.com'];
             if (knownBlocked.some(d => url.includes(d))) {
                 renderFullWebsiteViaProxy(tabId, url);
                 return;
             }
 
-            // 6. AKILLI OTOMATİK YEDEKLEME (Önce normal iframe dener; bağlanamazsa veya reddedilirse otomatik Tam HTML Proxy'ye geçer)
+            // 7. GENEL WEBSİTELERİ (DOĞRUDAN YÜKLEME + HATA DURUMUNDA OTOMATİK YEDEK)
             contentDiv.innerHTML = `
                 <div class="iframe-frame-container">
-                    <div class="loader-overlay" id="loader_${tabId}">
-                        <div class="spinner-ring"></div>
-                        <div style="font-size:13px; color:#cbd5e1;">${extractTitleFromUrl(url)} yükleniyor...</div>
-                    </div>
                     <iframe id="directFrame_${tabId}" src="${url}" allowfullscreen></iframe>
                 </div>
             `;
 
             const iframe = document.getElementById(`directFrame_${tabId}`);
-            const loader = document.getElementById(`loader_${tabId}`);
-            let resolved = false;
-
-            // Eğer 3.5 saniye içinde normal iframe yüklenmezse otomatik olarak Tam HTML Proxy motoruna geç
-            const autoFallbackTimer = setTimeout(() => {
-                if (!resolved) {
-                    resolved = true;
-                    renderFullWebsiteViaProxy(tabId, url);
-                }
-            }, 3500);
-
-            iframe.onload = () => {
-                if (resolved) return;
-                clearTimeout(autoFallbackTimer);
-                if (loader) loader.remove();
-
-                // Tarayıcı Hata Sayfası (chrome-error:// veya boş body) kontrolü
-                try {
-                    const doc = iframe.contentDocument || iframe.contentWindow.document;
-                    if (!doc || !doc.body || doc.body.innerHTML.trim() === '' || doc.URL.startsWith('chrome-error://')) {
-                        resolved = true;
-                        renderFullWebsiteViaProxy(tabId, url);
-                        return;
-                    }
-                } catch {
-                    // Cross-origin erişim hatası normal başarılı dış site yüklemesinde olur, sorun yok
-                }
-                resolved = true;
-            };
-
-            iframe.onerror = () => {
-                if (!resolved) {
-                    resolved = true;
-                    clearTimeout(autoFallbackTimer);
-                    renderFullWebsiteViaProxy(tabId, url);
-                }
-            };
+            iframe.onerror = () => renderFullWebsiteViaProxy(tabId, url);
         }
 
         function forceFullSiteProxyCurrentTab() {
@@ -704,7 +675,7 @@
             renderFullWebsiteViaProxy(tab.id, tab.url);
         }
 
-        /* GERÇEK WEB SİTESİ (TAM HTML + CSS + JS) ÇOKLU PROXY RENDER MOTORU */
+        /* ÖNCELİKLİ KENDİ VERCEL PROXY SUNUCUSU + YEDEK AĞLAR */
         async function renderFullWebsiteViaProxy(tabId, targetUrl) {
             const contentDiv = document.getElementById('content_' + tabId);
             if (!contentDiv) return;
@@ -712,14 +683,14 @@
             contentDiv.innerHTML = `
                 <div class="loader-overlay">
                     <div class="spinner-ring"></div>
-                    <div id="proxyLog_${tabId}" style="font-size:13px; color:#38bdf8;">${extractTitleFromUrl(targetUrl)} tam site modunda bağlanıyor...</div>
+                    <div id="proxyLog_${tabId}" style="font-size:13px; color:#38bdf8;">${extractTitleFromUrl(targetUrl)} Vercel Sunucusu üzerinden yükleniyor...</div>
                 </div>
             `;
 
+            const isHttpHosted = window.location.protocol.startsWith('http');
             const urlObj = new URL(targetUrl);
             const origin = urlObj.origin;
 
-            // Tüm CSS, JS, resim ve linklerin gerçek web sitesi gibi çalışması için enjekte edilen köprü betiği
             const injectionHeader = `
                 <base href="${origin}/" target="_self">
                 <script>
@@ -733,91 +704,69 @@
                 <\/script>
             `;
 
-            // 4 Farklı Gerçek HTML Proxy Sunucusu (Sırayla dener, reddedilirse anında diğerine atlar)
-            const proxyProviders = [
-                {
-                    name: 'Ağ 1 (CodeTabs)',
-                    fetchHtml: async (signal) => {
-                        const r = await fetch(`https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(targetUrl)}`, { signal });
-                        if (!r.ok) throw new Error();
-                        return await r.text();
+            if (isHttpHosted) {
+                try {
+                    const res = await fetch(`/api/proxy?url=${encodeURIComponent(targetUrl)}`);
+                    if (res.ok) {
+                        const html = await res.text();
+                        if (html && html.length > 100) {
+                            const escaped = html.replace(/"/g, '&quot;');
+                            pageCache.set(targetUrl, escaped);
+                            contentDiv.innerHTML = `<div class="iframe-frame-container"><iframe srcdoc="${escaped}" sandbox="allow-scripts allow-forms allow-same-origin allow-popups"></iframe></div>`;
+                            return;
+                        }
                     }
+                } catch {}
+            }
+
+            const backupProxies = [
+                async (signal) => {
+                    const r = await fetch(`https://api.allorigins.win/get?url=${encodeURIComponent(targetUrl)}`, { signal });
+                    const d = await r.json();
+                    return d.contents;
                 },
-                {
-                    name: 'Ağ 2 (AllOrigins)',
-                    fetchHtml: async (signal) => {
-                        const r = await fetch(`https://api.allorigins.win/get?url=${encodeURIComponent(targetUrl)}`, { signal });
-                        if (!r.ok) throw new Error();
-                        const data = await r.json();
-                        return data.contents;
-                    }
+                async (signal) => {
+                    const r = await fetch(`https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(targetUrl)}`, { signal });
+                    return await r.text();
                 },
-                {
-                    name: 'Ağ 3 (CorsProxy)',
-                    fetchHtml: async (signal) => {
-                        const r = await fetch(`https://corsproxy.io/?${encodeURIComponent(targetUrl)}`, { signal });
-                        if (!r.ok) throw new Error();
-                        return await r.text();
-                    }
-                },
-                {
-                    name: 'Ağ 4 (ThingProxy)',
-                    fetchHtml: async (signal) => {
-                        const r = await fetch(`https://thingproxy.freeboard.io/fetch/${targetUrl}`, { signal });
-                        if (!r.ok) throw new Error();
-                        return await r.text();
-                    }
+                async (signal) => {
+                    const r = await fetch(`https://corsproxy.io/?${encodeURIComponent(targetUrl)}`, { signal });
+                    return await r.text();
                 }
             ];
 
-            for (const provider of proxyProviders) {
+            for (const fetchFn of backupProxies) {
                 try {
-                    const logEl = document.getElementById(`proxyLog_${tabId}`);
-                    if (logEl) logEl.textContent = `${extractTitleFromUrl(targetUrl)} bağlanıyor (${provider.name})...`;
-
-                    const controller = new AbortController();
-                    const timer = setTimeout(() => controller.abort(), 5000);
-                    let rawHtml = await provider.fetchHtml(controller.signal);
+                    const ctrl = new AbortController();
+                    const timer = setTimeout(() => ctrl.abort(), 4500);
+                    let rawHtml = await fetchFn(ctrl.signal);
                     clearTimeout(timer);
 
-                    if (!rawHtml || typeof rawHtml !== 'string' || rawHtml.length < 200) continue;
-                    // Bot koruma bekleme ekranı döndüyse sonraki sunucuya geç
-                    if (rawHtml.includes('cf-browser-verification') || rawHtml.includes('Just a moment...')) continue;
+                    if (!rawHtml || rawHtml.length < 200) continue;
 
-                    // Sayfa içi frame-busting (top.location = self.location) kodlarını etkisizleştir
                     rawHtml = rawHtml
                         .replace(/top\.location/gi, 'self.location')
                         .replace(/parent\.location/gi, 'self.location')
                         .replace(/window\.top/gi, 'window.self');
 
-                    // <base> ve tıklama yakalayıcıyı sayfaya yerleştir
-                    if (/<head[^>]*>/i.test(rawHtml)) {
-                        rawHtml = rawHtml.replace(/<head[^>]*>/i, (match) => `${match}${injectionHeader}`);
-                    } else {
-                        rawHtml = injectionHeader + rawHtml;
-                    }
+                    rawHtml = /<head[^>]*>/i.test(rawHtml)
+                        ? rawHtml.replace(/<head[^>]*>/i, (m) => `${m}${injectionHeader}`)
+                        : injectionHeader + rawHtml;
 
                     const escapedSrcdoc = rawHtml.replace(/"/g, '&quot;');
                     pageCache.set(targetUrl, escapedSrcdoc);
 
-                    contentDiv.innerHTML = `
-                        <div class="iframe-frame-container">
-                            <iframe srcdoc="${escapedSrcdoc}" sandbox="allow-scripts allow-forms allow-same-origin allow-popups"></iframe>
-                        </div>
-                    `;
+                    contentDiv.innerHTML = `<div class="iframe-frame-container"><iframe srcdoc="${escapedSrcdoc}" sandbox="allow-scripts allow-forms allow-same-origin allow-popups"></iframe></div>`;
                     return;
-                } catch {
-                    // Bu ağ reddetti veya zaman aşımına uğradı -> otomatik olarak sıradaki ağa geç
-                }
+                } catch {}
             }
 
-            // Eğer hepsi tamamen engellendiyse otomatik olarak yeni sekmede açma veya bilgi ekranı
             contentDiv.innerHTML = `
                 <div style="text-align:center; padding:60px 20px; color:#fff;">
-                    <i class="fa-solid fa-shield-halved" style="font-size:40px; color:var(--accent-cyan); margin-bottom:14px;"></i>
+                    <i class="fa-solid fa-globe" style="font-size:40px; color:var(--accent-cyan); margin-bottom:14px;"></i>
                     <h2>${extractTitleFromUrl(targetUrl)}</h2>
-                    <p style="color:var(--text-muted); margin:12px 0 20px 0;">Bu site yüksek güvenlikli oturum koruması kullandığı için harici pencerede açılıyor.</p>
-                    <button class="go-btn" onclick="window.open('${targetUrl}', '_blank')">Tarayıcıda Aç <i class="fa-solid fa-arrow-up-right-from-square"></i></button>
+                    <p style="color:var(--text-muted); margin:12px 0 20px 0;">Bu site yalnızca kendi ana penceresinde çalışmaya izin veriyor.</p>
+                    <button class="go-btn" onclick="window.open('${targetUrl}', '_blank')">Sayfayı Aç <i class="fa-solid fa-arrow-up-right-from-square"></i></button>
                 </div>
             `;
         }
